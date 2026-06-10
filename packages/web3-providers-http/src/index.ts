@@ -26,7 +26,12 @@ import {
 	Web3BaseProvider,
 	Web3ProviderStatus,
 } from 'web3-types';
-import { InvalidClientError, MethodNotImplementedError, ResponseError } from 'web3-errors';
+import {
+	ConnectionTimeoutError,
+	InvalidClientError,
+	MethodNotImplementedError,
+	ResponseError,
+} from 'web3-errors';
 import { HttpProviderOptions } from './types.js';
 
 export { HttpProviderOptions } from './types.js';
@@ -46,6 +51,12 @@ export default class HttpProvider<
 
 	private static validateClientUrl(clientUrl: string): boolean {
 		return typeof clientUrl === 'string' ? /^http(s)?:\/\//i.test(clientUrl) : false;
+	}
+
+	private static validateTimeout(timeout: number): void {
+		if (!Number.isFinite(timeout) || timeout < 0) {
+			throw new Error('HttpProvider timeout must be a non-negative finite number');
+		}
 	}
 
 	/* eslint-disable class-methods-use-this */
@@ -69,8 +80,23 @@ export default class HttpProvider<
 			...this.httpProviderOptions?.providerOptions,
 			...requestOptions,
 		};
-		const response = await fetch(this.clientUrl, {
+		const timeout = this.httpProviderOptions?.timeout;
+		if (timeout !== undefined) HttpProvider.validateTimeout(timeout);
+
+		let timeoutId: ReturnType<typeof setTimeout> | undefined;
+		const controller = timeout !== undefined ? new AbortController() : undefined;
+		const { signal } = providerOptionsCombined;
+		if (controller) {
+			if (signal?.aborted) {
+				controller.abort();
+			} else {
+				signal?.addEventListener('abort', () => controller.abort(), { once: true });
+			}
+		}
+
+		const request = fetch(this.clientUrl, {
 			...providerOptionsCombined,
+			signal: controller?.signal ?? signal,
 			method: 'POST',
 			headers: {
 				...providerOptionsCombined.headers,
@@ -78,6 +104,19 @@ export default class HttpProvider<
 			},
 			body: JSON.stringify(payload),
 		});
+		const response = await (timeout === undefined
+			? request
+			: Promise.race([
+				request,
+				new Promise<never>((_resolve, reject) => {
+					timeoutId = setTimeout(() => {
+						controller?.abort();
+						reject(new ConnectionTimeoutError(timeout));
+					}, timeout);
+				}),
+			]).finally(() => {
+				if (timeoutId) clearTimeout(timeoutId);
+			}));
 		if (!response.ok) {
 			// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
 			throw new ResponseError(await response.json(), undefined, undefined, response.status);
