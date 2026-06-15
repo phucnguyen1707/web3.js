@@ -26,7 +26,12 @@ import {
 	Web3BaseProvider,
 	Web3ProviderStatus,
 } from 'web3-types';
-import { InvalidClientError, MethodNotImplementedError, ResponseError } from 'web3-errors';
+import {
+	ConnectionTimeoutError,
+	InvalidClientError,
+	MethodNotImplementedError,
+	ResponseError,
+} from 'web3-errors';
 import { HttpProviderOptions } from './types.js';
 
 export { HttpProviderOptions } from './types.js';
@@ -65,25 +70,71 @@ export default class HttpProvider<
 		payload: Web3APIPayload<API, Method>,
 		requestOptions?: RequestInit,
 	): Promise<JsonRpcResponseWithResult<ResultType>> {
+		const timeout = this.httpProviderOptions?.timeout;
 		const providerOptionsCombined = {
 			...this.httpProviderOptions?.providerOptions,
 			...requestOptions,
 		};
-		const response = await fetch(this.clientUrl, {
-			...providerOptionsCombined,
-			method: 'POST',
-			headers: {
-				...providerOptionsCombined.headers,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(payload),
-		});
-		if (!response.ok) {
-			// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-			throw new ResponseError(await response.json(), undefined, undefined, response.status);
+
+		let timeoutId: ReturnType<typeof setTimeout> | undefined;
+		let timeoutTriggered = false;
+		let abortHandler: (() => void) | undefined;
+		const controller = timeout !== undefined ? new AbortController() : undefined;
+		const signal = providerOptionsCombined.signal;
+		let rejectOnTimeout: Promise<never> | undefined;
+
+		if (controller && signal) {
+			abortHandler = () => controller.abort();
+			if (signal.aborted) {
+				controller.abort();
+			} else {
+				signal.addEventListener('abort', abortHandler, { once: true });
+			}
 		}
 
-		return (await response.json()) as JsonRpcResponseWithResult<ResultType>;
+		if (controller && timeout !== undefined) {
+			rejectOnTimeout = new Promise((_, reject) => {
+				timeoutId = setTimeout(() => {
+					timeoutTriggered = true;
+					controller.abort();
+					reject(new ConnectionTimeoutError(timeout));
+				}, timeout);
+			});
+		}
+
+		try {
+			const fetchRequest = fetch(this.clientUrl, {
+				...providerOptionsCombined,
+				method: 'POST',
+				headers: {
+					...providerOptionsCombined.headers,
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify(payload),
+				signal: controller?.signal ?? providerOptionsCombined.signal,
+			});
+			const response = await (rejectOnTimeout
+				? Promise.race([fetchRequest, rejectOnTimeout])
+				: fetchRequest);
+			if (!response.ok) {
+				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+				throw new ResponseError(await response.json(), undefined, undefined, response.status);
+			}
+
+			return (await response.json()) as JsonRpcResponseWithResult<ResultType>;
+		} catch (error) {
+			if (
+				timeoutTriggered &&
+				timeout !== undefined &&
+				!(error instanceof ConnectionTimeoutError)
+			) {
+				throw new ConnectionTimeoutError(timeout);
+			}
+			throw error;
+		} finally {
+			if (timeoutId !== undefined) clearTimeout(timeoutId);
+			if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
+		}
 	}
 
 	/* eslint-disable class-methods-use-this */

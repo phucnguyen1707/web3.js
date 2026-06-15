@@ -189,6 +189,7 @@ along with web3.js.  If not, see <http://www.gnu.org/licenses/>.
  * import Web3HttpProvider, { HttpProviderOptions } from "web3-providers-http";
  *
  * let options: HttpProviderOptions = {
+ * 	timeout: 20000,
  * 	providerOptions: {
  * 		keepalive: true,
  * 		credentials: "omit",

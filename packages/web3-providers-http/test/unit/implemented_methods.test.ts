@@ -23,7 +23,7 @@ jest.setMock('cross-fetch', fetchMock);
 /* eslint-disable-next-line import/first */
 import { Web3APIPayload, EthExecutionAPI } from 'web3-types';
 /* eslint-disable-next-line import/first */
-import { ResponseError } from 'web3-errors';
+import { ConnectionTimeoutError, ResponseError } from 'web3-errors';
 /* eslint-disable-next-line import/first */
 import HttpProvider from '../../src/index';
 /* eslint-disable-next-line import/first */
@@ -62,6 +62,15 @@ describe('HttpProvider - implemented methods', () => {
 			fetchMock.mockResponseOnce(JSON.stringify(mockGetBalanceResponse), { status: 400 });
 
 			await expect(httpProvider.request(jsonRpcPayload)).rejects.toThrow(ResponseError);
+		});
+
+		it('should reject when the configured timeout is reached', async () => {
+			const timeoutProvider = new HttpProvider('http://localhost:8545', { timeout: 1 });
+			fetchMock.mockImplementationOnce(() => new Promise(() => undefined) as never);
+
+			await expect(timeoutProvider.request(jsonRpcPayload)).rejects.toThrow(
+				ConnectionTimeoutError,
+			);
 		});
 	});
 });

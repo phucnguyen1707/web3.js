@@ -71,7 +71,10 @@ export abstract class Web3ExternalProvider<
 		if (
 			providerConfigOptions !== undefined &&
 			transport === Transport.HTTPS &&
-			!('providerOptions' in providerConfigOptions)
+			!(
+				'providerOptions' in providerConfigOptions ||
+				'timeout' in providerConfigOptions
+			)
 		) {
 			throw new ProviderConfigOptionsError('HTTP Provider');
 		} else if (
